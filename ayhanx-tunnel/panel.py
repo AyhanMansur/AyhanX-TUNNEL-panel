@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""AyhanX-Tunnel web panel. Stdlib only. No telemetry, no license checks."""
+"""AyhanX-Tunnel web panel v3. Stdlib only. No telemetry, no license checks.
+Features: dashboard stats, tunnel status, nodes, backups, logs,
+diagnostics (ping/trace/port/MTU), watchdog, settings."""
 import hashlib
 import html
 import json
@@ -11,6 +13,10 @@ import sys
 import time
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import panel_features
 
 CONFIG_DIR = os.environ.get("AX_CONFIG_DIR", "/etc/ayhanx-tunnel")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.env")
@@ -193,6 +199,55 @@ def render_dashboard():
     )
     return html_out
 
+def render_nodes():
+    cfg = read_env(CONFIG_FILE)
+    try:
+        with open(NODES_FILE, encoding="utf-8") as f:
+            nodes = json.load(f)
+    except Exception:
+        nodes = []
+    out = []
+    out.append('<h2 style="margin-bottom:8px">Nodes</h2>')
+    for n in nodes:
+        p = panel_features.node_probe(n.get("ip", ""))
+        lat = f"{p['latency_ms']:.0f} ms" if p["latency_ms"] else "—"
+        alive = "✓" if p["alive"] else "✗"
+        out.append(f'<div style="margin-bottom:4px">{alive} {html.escape(n.get("name",""))} @ {html.escape(n.get("ip",""))} [{lat}]</div>')
+    if not nodes:
+        out.append('<p class="muted">No nodes registered.</p>')
+    return "".join(out)
+
+def render_logs():
+    try:
+        ok, out = run(["journalctl", "-n", "100", "--no-pager"])
+        text = out if ok and out.strip() else "No logs (needs root + systemd journal)."
+    except Exception:
+        text = "No logs available."
+    return f'<h2 style="margin-bottom:8px">Logs</h2><div class="logbox">{html.escape(text)}</div>'
+
+def render_backups():
+    files = panel_features.backup_list(BACKUP_DIR)
+    out = []
+    out.append('<h2 style="margin-bottom:8px">Backups</h2>')
+    for f in files:
+        out.append(f'<div>{html.escape(f["name"])} ({f["size"]} bytes, {f["mtime"]})</div>')
+    if not files:
+        out.append('<p class="muted">No backups yet.</p>')
+    return "".join(out)
+
+def render_diagnostics(result=""):
+    out = ['<h2 style="margin-bottom:8px">Diagnostics</h2>']
+    out.append(f'<div class="logbox">{html.escape(result)}</div>')
+    return "".join(out)
+
+def render_settings():
+    cfg = read_env(CONFIG_FILE)
+    out = ['<h2 style="margin-bottom:8px">Settings</h2>']
+    for k in sorted(cfg):
+        v = "(hidden)" if k in ("AX_PANEL_PASSWORD", "AX_FRP_TOKEN") else html.escape(cfg[k])
+        out.append(f'<div><b>{html.escape(k)}</b>: {v}</div>')
+    return "".join(out)
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "AyhanX-Tunnel/1.0"
 
@@ -240,6 +295,26 @@ class Handler(BaseHTTPRequestHandler):
             if not self._is_authed():
                 return self._redirect("/login")
             return self._send(200, render_dashboard())
+        if path == "/nodes":
+            if not self._is_authed():
+                return self._redirect("/login")
+            return self._send(200, render_nodes())
+        if path == "/logs":
+            if not self._is_authed():
+                return self._redirect("/login")
+            return self._send(200, render_logs())
+        if path == "/backups":
+            if not self._is_authed():
+                return self._redirect("/login")
+            return self._send(200, render_backups())
+        if path == "/diagnostics":
+            if not self._is_authed():
+                return self._redirect("/login")
+            return self._send(200, render_diagnostics())
+        if path == "/settings":
+            if not self._is_authed():
+                return self._redirect("/login")
+            return self._send(200, render_settings())
         if path == "/login":
             if self._is_authed():
                 return self._redirect("/")
@@ -287,6 +362,82 @@ class Handler(BaseHTTPRequestHandler):
                 run(["systemctl", "restart", "ayhanx-frpc"])
             run(["systemctl", "restart", "ayhanx-gre"])
             return self._redirect("/")
+        if path == "/nodes/add":
+            if not self._is_authed():
+                return self._redirect("/login")
+            fields = parse_qs(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8", "replace"), keep_blank_values=True)
+            name = fields.get("name", [""])[0].strip()[:32]
+            ip = fields.get("ip", [""])[0].strip()[:45]
+            role = fields.get("role", ["foreign"])[0]
+            if name and ip and re.match(r"^[\w.:-]+$", ip):
+                try:
+                    with open(NODES_FILE, encoding="utf-8") as f:
+                        nodes = json.load(f)
+                except Exception:
+                    nodes = []
+                if not any(n.get("name") == name for n in nodes):
+                    nodes.append({"name": name, "ip": ip, "role": role})
+                    with open(NODES_FILE, "w", encoding="utf-8") as f:
+                        json.dump(nodes, f, indent=2)
+            return self._redirect("/nodes")
+        if path == "/nodes/delete":
+            if not self._is_authed():
+                return self._redirect("/login")
+            fields = parse_qs(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8", "replace"), keep_blank_values=True)
+            name = fields.get("name", [""])[0]
+            try:
+                with open(NODES_FILE, encoding="utf-8") as f:
+                    nodes = json.load(f)
+                nodes = [n for n in nodes if n.get("name") != name]
+                with open(NODES_FILE, "w", encoding="utf-8") as f:
+                    json.dump(nodes, f, indent=2)
+            except Exception:
+                pass
+            return self._redirect("/nodes")
+        if path == "/backups/create":
+            if not self._is_authed():
+                return self._redirect("/login")
+            name = panel_features.backup_create(BACKUP_DIR, [CONFIG_FILE])
+            return self._redirect("/backups")
+        if path == "/diag/ping":
+            if not self._is_authed():
+                return self._redirect("/login")
+            fields = parse_qs(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8", "replace"), keep_blank_values=True)
+            t = fields.get("target", [""])[0].strip()[:64]
+            if t:
+                ok, out = run(["ping", "-c", "4", "-W", "2", t], timeout=15)
+                return self._send(200, render_diagnostics(out))
+            return self._redirect("/diagnostics")
+        if path == "/diag/port":
+            if not self._is_authed():
+                return self._redirect("/login")
+            fields = parse_qs(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8", "replace"), keep_blank_values=True)
+            ip = fields.get("ip", [""])[0].strip()[:64]
+            port = fields.get("port", [""])[0].strip()[:5]
+            result = "bad input"
+            if ip and port.isdigit():
+                import socket as _s
+                try:
+                    with _s.create_connection((ip, int(port)), timeout=4):
+                        result = f"port {port} on {ip}: OPEN"
+                except Exception as e:
+                    result = f"port {port} on {ip}: closed/unreachable ({e})"
+            return self._send(200, render_diagnostics(result))
+        if path == "/watchdog/on" or path == "/watchdog/off":
+            if not self._is_authed():
+                return self._redirect("/login")
+            panel_features.watchdog_set(path == "/watchdog/on")
+            return self._redirect("/settings")
+        if path == "/settings/password":
+            if not self._is_authed():
+                return self._redirect("/login")
+            fields = parse_qs(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8", "replace"), keep_blank_values=True)
+            new = fields.get("new", [""])[0]
+            if len(new) >= 8:
+                salt = load_secret(SALT_FILE)
+                store_secret(PW_FILE, hash_pw(salt, new))
+                return self._send(200, render_settings() + "<p class='msg'>Password changed.</p>")
+            return self._send(200, render_settings() + "<p class='err'>Password too short.</p>")
         return self._send(404, "<h1>404</h1>")
 
 def main():
