@@ -1,0 +1,12 @@
+[Unit]
+Description=AyhanX-Tunnel web panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/env python3 /etc/ayhanx-tunnel/panel.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

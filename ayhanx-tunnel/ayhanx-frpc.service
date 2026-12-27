@@ -1,0 +1,12 @@
+[Unit]
+Description=AyhanX-Tunnel FRP client
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/frpc -c /etc/ayhanx-tunnel/frpc.toml
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

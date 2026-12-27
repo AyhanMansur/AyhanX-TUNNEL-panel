@@ -1,0 +1,13 @@
+[Unit]
+Description=AyhanX-Tunnel GRE link
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/ayhanx-tunnel gre-up
+ExecStop=/usr/local/bin/ayhanx-tunnel gre-down
+
+[Install]
+WantedBy=multi-user.target

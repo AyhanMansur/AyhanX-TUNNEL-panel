@@ -1,0 +1,12 @@
+[Unit]
+Description=AyhanX-Tunnel FRP server
+After=network-online.target ayhanx-gre.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/frps -c /etc/ayhanx-tunnel/frps.toml
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
